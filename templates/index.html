@@ -95,6 +95,49 @@
         .loading-hidden {
             display: none;
         }
+
+        #search-panel {
+            margin-top: 40px;
+            padding: 20px;
+            background-color: #ffffff;
+            border-radius: 10px;
+            box-shadow: 0 0 15px rgba(0, 0, 0, 0.1);
+        }
+
+        #search-panel input[type="text"], #search-panel input[type="date"] {
+            padding: 8px;
+            font-size: 16px;
+            border: 1px solid #ccc;
+            border-radius: 5px;
+            margin: 5px;
+        }
+
+        #search-panel label {
+            font-size: 14px;
+            color: #555;
+            margin: 5px;
+        }
+
+        #search-results ul {
+            list-style-type: none;
+            padding: 0;
+        }
+
+        #search-results li {
+            font-size: 18px;
+            color: #555;
+            margin: 10px 0;
+        }
+
+        #search-results .meta {
+            font-size: 13px;
+            color: #999;
+        }
+
+        #search-error {
+            color: #c0392b;
+            margin-top: 10px;
+        }
     </style>
 </head>
 <body>
@@ -110,9 +153,65 @@
             <div id="json-data"></div>
             <button id="runAgain">Run Again</button> <!-- Run Again button -->
         </div>
+
+        <div id="search-panel">
+            <h2>Search &amp; Filter Trends</h2>
+            <input type="text" id="search-query" placeholder="Search topics (e.g. python flask)">
+            <label>From <input type="date" id="search-start"></label>
+            <label>To <input type="date" id="search-end"></label>
+            <label><input type="checkbox" id="search-case"> Case sensitive</label>
+            <button id="searchButton">Search</button>
+            <p id="search-error" style="display: none;"></p>
+            <div id="search-results" style="display: none;">
+                <h3><span id="search-count"></span> matching topics</h3>
+                <ul id="search-list"></ul>
+            </div>
+        </div>
     </div>
 
     <script>
+        document.getElementById('searchButton').addEventListener('click', async () => {
+            const params = new URLSearchParams();
+            const q = document.getElementById('search-query').value.trim();
+            const start = document.getElementById('search-start').value;
+            const end = document.getElementById('search-end').value;
+            if (q) params.set('q', q);
+            if (start) params.set('start_date', start);
+            if (end) params.set('end_date', end);
+            if (document.getElementById('search-case').checked) params.set('case_sensitive', 'true');
+
+            const errorBox = document.getElementById('search-error');
+            const resultsBox = document.getElementById('search-results');
+            errorBox.style.display = 'none';
+            resultsBox.style.display = 'none';
+
+            try {
+                const response = await fetch('/api/trends/search?' + params.toString());
+                const data = await response.json();
+                if (!response.ok) {
+                    errorBox.textContent = data.error || 'Search failed.';
+                    errorBox.style.display = 'block';
+                    return;
+                }
+                document.getElementById('search-count').textContent = data.count;
+                const list = document.getElementById('search-list');
+                list.innerHTML = '';
+                data.results.forEach(item => {
+                    const li = document.createElement('li');
+                    li.textContent = item.trend;
+                    const meta = document.createElement('div');
+                    meta.className = 'meta';
+                    meta.textContent = 'Last seen: ' + item.date_time + ' · occurrences: ' + item.occurrences;
+                    li.appendChild(meta);
+                    list.appendChild(li);
+                });
+                resultsBox.style.display = 'block';
+            } catch (err) {
+                errorBox.textContent = 'Search request failed: ' + err.message;
+                errorBox.style.display = 'block';
+            }
+        });
+
         document.getElementById('fetchTrends').addEventListener('click', async () => {
             
             document.getElementById('loading').classList.remove('loading-hidden');
