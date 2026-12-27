@@ -151,6 +151,7 @@
             <ul id="trend-list"></ul>
             <p><strong>IP Address:</strong> <span id="ip-address"></span></p>
             <div id="json-data"></div>
+            <p id="fetch-error" style="color: #c0392b; display: none; margin-top: 10px;"></p>
             <button id="runAgain">Run Again</button> <!-- Run Again button -->
         </div>
 
@@ -170,6 +171,8 @@
     </div>
 
     <script>
+        let latestSearch = 0;
+
         document.getElementById('searchButton').addEventListener('click', async () => {
             const params = new URLSearchParams();
             const q = document.getElementById('search-query').value.trim();
@@ -185,9 +188,16 @@
             errorBox.style.display = 'none';
             resultsBox.style.display = 'none';
 
+            // Ignore responses from searches that are no longer the latest,
+            // so an older in-flight request cannot overwrite newer results.
+            latestSearch += 1;
+            const sequence = latestSearch;
+
             try {
                 const response = await fetch('/api/trends/search?' + params.toString());
+                if (sequence !== latestSearch) return;
                 const data = await response.json();
+                if (sequence !== latestSearch) return;
                 if (!response.ok) {
                     errorBox.textContent = data.error || 'Search failed.';
                     errorBox.style.display = 'block';
@@ -224,7 +234,13 @@
             document.getElementById('loading').classList.add('loading-hidden');
             document.getElementById('runAgain').style.display = 'inline-block';
 
-            
+            if (!response.ok) {
+                document.getElementById('fetch-error').textContent =
+                    data.error || 'Failed to fetch trends.';
+                document.getElementById('fetch-error').style.display = 'block';
+                return;
+            }
+
             document.getElementById('results').style.display = 'block';
             document.getElementById('date-time').textContent = data.date_time;
             document.getElementById('ip-address').textContent = data.ip_address;
@@ -256,6 +272,14 @@
 
             
             document.getElementById('loading').classList.add('loading-hidden');
+
+            if (!response.ok) {
+                document.getElementById('fetch-error').textContent =
+                    data.error || 'Failed to fetch trends.';
+                document.getElementById('fetch-error').style.display = 'block';
+                return;
+            }
+
             document.getElementById('results').style.display = 'block';
             document.getElementById('date-time').textContent = data.date_time;
             document.getElementById('ip-address').textContent = data.ip_address;

@@ -1,8 +1,10 @@
 import datetime
 import subprocess
+from types import SimpleNamespace
 
 import mongomock
 import pytest
+from pymongo.errors import PyMongoError
 
 import app as app_module
 
@@ -76,6 +78,34 @@ class TestSearchEndpoint:
         seed(db)
         data = client.get("/api/trends/search?end_date=2026-12-20").get_json()
         assert {r["trend"] for r in data["results"]} == {"#Python", "#Flask"}
+
+    def test_date_only_end_date_includes_final_second(self, client, db):
+        db.trends.insert_many([
+            {
+                "unique_id": "final-second",
+                "trends": ["#FinalSecond"],
+                "date_time": datetime.datetime(2026, 12, 20, 23, 59, 59, 999999),
+                "ip_address": "1.2.3.4",
+            },
+            {
+                "unique_id": "next-day",
+                "trends": ["#NextDay"],
+                "date_time": datetime.datetime(2026, 12, 21, 0, 0, 0),
+                "ip_address": "1.2.3.4",
+            },
+        ])
+        data = client.get("/api/trends/search?end_date=2026-12-20").get_json()
+        assert {r["trend"] for r in data["results"]} == {"#FinalSecond"}
+
+    def test_search_database_error_returns_500(self, client, db, monkeypatch):
+        # Regression: database failures must return JSON errors, not raw 500s.
+        def boom(*args, **kwargs):
+            raise PyMongoError("database is down")
+
+        monkeypatch.setattr(db.trends, "find", boom)
+        response = client.get("/api/trends/search?q=python")
+        assert response.status_code == 500
+        assert "error" in response.get_json()
 
     def test_full_datetime_bounds(self, client, db):
         seed(db)
@@ -151,3 +181,76 @@ class TestFetchTrends:
         monkeypatch.setattr(app_module.subprocess, "run", fail)
         response = client.get("/fetch-trends")
         assert response.status_code == 502
+
+    def test_fetch_trends_timeout_returns_504_and_kills_child(
+        self, client, db, monkeypatch
+    ):
+        child = SimpleNamespace(killed=False)
+
+        def kill():
+            child.killed = True
+
+        def wait():
+            pass
+
+        child.kill = kill
+        child.wait = wait
+
+        def explode(*args, **kwargs):
+            exc = subprocess.TimeoutExpired(
+                "python selenium_script.py", app_module.FETCH_TRENDS_TIMEOUT
+            )
+            exc.child = child
+            raise exc
+
+        monkeypatch.setattr(app_module.subprocess, "run", explode)
+        monkeypatch.setattr(app_module.time, "sleep", lambda *_: None)
+        response = client.get("/fetch-trends")
+        assert response.status_code == 504
+        assert "error" in response.get_json()
+        assert child.killed
+
+    def test_fetch_trends_returns_scrapers_own_snapshot(self, client, db, monkeypatch):
+        # Regression: concurrent scrapes must not return each other's trends.
+        db.trends.insert_many([
+            {
+                "unique_id": "other-id",
+                "trends": ["#Latest"],
+                "date_time": datetime.datetime(2026, 12, 25, 18, 30, 0),
+                "ip_address": "5.6.7.8",
+            },
+            {
+                "unique_id": "scraper-id",
+                "trends": ["#FromScraper"],
+                "date_time": datetime.datetime(2026, 12, 20, 10, 0, 0),
+                "ip_address": "1.2.3.4",
+            },
+        ])
+
+        def fake_run(*args, **kwargs):
+            return subprocess.CompletedProcess(
+                ["python", "selenium_script.py"],
+                0,
+                stdout="scraper-id\n",
+                stderr="",
+            )
+
+        monkeypatch.setattr(app_module.subprocess, "run", fake_run)
+        monkeypatch.setattr(app_module.time, "sleep", lambda *_: None)
+        response = client.get("/fetch-trends")
+        assert response.status_code == 200
+        data = response.get_json()
+        assert data["trends"] == ["#FromScraper"]
+        assert data["date_time"] == "2026-12-20 10:00:00"
+        assert data["ip_address"] == "1.2.3.4"
+
+    def test_scraper_failure_is_logged(self, client, db, monkeypatch, caplog):
+        def fail(*args, **kwargs):
+            raise subprocess.CalledProcessError(1, "selenium_script.py")
+
+        monkeypatch.setattr(app_module.subprocess, "run", fail)
+        with caplog.at_level("ERROR", logger="app"):
+            response = client.get("/fetch-trends")
+        assert response.status_code == 502
+        assert "error" in response.get_json()
+        assert "Trend scraping failed" in caplog.text

@@ -81,6 +81,8 @@ result = {
 }
 collection.insert_one(result)
 print("Trending topics stored in MongoDB.")
+# Expose the inserted snapshot id so the caller can fetch that exact snapshot.
+print(unique_id)
 
 # Close the driver
 driver.quit()

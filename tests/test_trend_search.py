@@ -109,6 +109,45 @@ class TestSearchTrends:
         docs = [make_doc([f"topic{i:03d}" for i in range(DEFAULT_LIMIT + 10)], NEWER)]
         assert len(search_trends(docs)) == DEFAULT_LIMIT
 
+    def test_limit_stops_processing_before_older_snapshots(self):
+        # With a small limit, snapshots older than the worst retained result
+        # must not be scanned or retained at all.
+        docs = [
+            make_doc(["#Late"], datetime.datetime(2026, 12, 25, 12, 0, 0), "late"),
+            make_doc(["#EarlyOnly"], datetime.datetime(2026, 12, 20, 10, 0, 0), "early"),
+            make_doc(["#Zed"], datetime.datetime(2026, 12, 25, 12, 0, 0), "zed"),
+            make_doc(["#Older"], datetime.datetime(2026, 12, 19), "older"),
+            make_doc(["#Alpha"], datetime.datetime(2026, 12, 25, 12, 0, 0), "alpha"),
+            make_doc(["#Mid"], datetime.datetime(2026, 12, 20, 10, 0, 0), "mid"),
+        ]
+        results = search_trends(docs, limit=3)
+        assert [r["trend"] for r in results] == ["#Alpha", "#Late", "#Zed"]
+        assert all(r["occurrences"] == 1 for r in results)
+        assert {r["unique_id"] for r in results} == {"late", "zed", "alpha"}
+
+    def test_keeps_scanning_when_next_snapshot_ties_boundary_date(self):
+        # A snapshot at the same date as the boundary can still contain a
+        # topic that ranks above it, so equal dates must keep being scanned.
+        docs = [
+            make_doc(["#B"], NEWER, "b"),
+            make_doc(["#A"], NEWER, "a"),
+            make_doc(["#AA"], NEWER, "aa"),
+            make_doc(["#C"], OLDER, "c"),
+        ]
+        results = search_trends(docs, limit=2)
+        assert [r["trend"] for r in results] == ["#A", "#AA"]
+
+    def test_unsorted_input_is_still_exact(self):
+        # Documents are ordered newest-first internally, so caller order
+        # cannot change the result.
+        docs = [
+            make_doc(["#Beta"], OLDER, "older"),
+            make_doc(["#Alpha"], NEWER, "newer"),
+            make_doc(["#Gamma"], datetime.datetime(2026, 12, 22), "middle"),
+        ]
+        results = search_trends(docs, limit=2)
+        assert [r["trend"] for r in results] == ["#Alpha", "#Gamma"]
+
     def test_skips_non_string_and_blank_topics(self):
         docs = [make_doc([None, 42, "", "   ", "#Valid"], NEWER)]
         results = search_trends(docs)
