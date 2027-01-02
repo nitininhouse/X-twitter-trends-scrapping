@@ -131,6 +131,49 @@ class TestSearchEndpoint:
         response = client.get("/api/trends/search?limit=10000")
         assert response.status_code == 200
 
+    def test_search_pushes_escaped_query_filter_and_streams_cursor(
+        self, client, db, monkeypatch
+    ):
+        captured = {}
+        closed = {"called": False}
+        yielded = {"count": 0}
+
+        class FakeCursor:
+            def sort(self, spec):
+                captured["sort"] = spec
+                return self
+
+            def batch_size(self, size):
+                captured["batch_size"] = size
+                return self
+
+            def close(self):
+                closed["called"] = True
+
+            def __iter__(self):
+                for idx in range(500):
+                    yielded["count"] += 1
+                    when = datetime.datetime(2026, 12, 25, 18, 0, 0) - datetime.timedelta(minutes=idx)
+                    yield {
+                        "unique_id": f"id-{idx}",
+                        "trends": [f"#C++Topic{idx:03d}"],
+                        "date_time": when,
+                    }
+
+        def fake_find(flt, proj):
+            captured["filter"] = flt
+            captured["projection"] = proj
+            return FakeCursor()
+
+        monkeypatch.setattr(db.trends, "find", fake_find)
+        response = client.get("/api/trends/search?q=C%2B%2B&limit=2")
+        assert response.status_code == 200
+        data = response.get_json()
+        assert [r["trend"] for r in data["results"]] == ["#C++Topic000", "#C++Topic001"]
+        assert captured["filter"] == {"trends": {"$regex": r"C\+\+", "$options": "i"}}
+        assert yielded["count"] == 3
+        assert closed["called"] is True
+
     @pytest.mark.parametrize("args", [
         "start_date=bad",
         "end_date=2026/12/25",

@@ -1,6 +1,7 @@
 import datetime
 import logging
 import os
+import re
 import subprocess
 import time
 from flask import Flask, render_template, jsonify, request
@@ -108,34 +109,52 @@ def search():
 
     case_sensitive = request.args.get('case_sensitive', 'false').lower() in ('true', '1', 'yes')
 
-    # Push the date filter into MongoDB and load only the fields the search
-    # needs, newest snapshot first, instead of pulling the whole history.
-    date_filter = {}
+    # Push date and query-token filters into MongoDB and stream the sorted
+    # cursor lazily so large histories never materialize in worker memory.
+    mongo_filter = {}
     if start_date:
-        date_filter["date_time"] = {"$gte": start_date}
+        mongo_filter["date_time"] = {"$gte": start_date}
     if end_date:
         operator = "$lt" if end_is_date_only else "$lte"
-        date_filter.setdefault("date_time", {})[operator] = end_date
+        mongo_filter.setdefault("date_time", {})[operator] = end_date
 
+    raw_tokens = query.split() if query else []
+    if raw_tokens:
+        regex_opts = {} if case_sensitive else {"$options": "i"}
+        token_clauses = [
+            {"trends": {"$regex": re.escape(tok), **regex_opts}}
+            for tok in raw_tokens
+        ]
+        if len(token_clauses) == 1:
+            mongo_filter.update(token_clauses[0])
+        else:
+            mongo_filter["$and"] = token_clauses
+
+    cursor = None
     try:
-        documents = list(
-            db.trends.find(
-                date_filter,
-                {"_id": 0, "trends": 1, "date_time": 1, "unique_id": 1},
-            ).sort([("date_time", -1)])
+        cursor = db.trends.find(
+            mongo_filter,
+            {"_id": 0, "trends": 1, "date_time": 1, "unique_id": 1},
+        ).sort([("date_time", -1)])
+        if hasattr(cursor, "batch_size"):
+            cursor = cursor.batch_size(max(limit, DEFAULT_LIMIT))
+        results = search_trends(
+            cursor,
+            query=query,
+            start_date=start_date,
+            end_date=end_date,
+            end_exclusive=end_is_date_only,
+            case_sensitive=case_sensitive,
+            limit=limit,
+            presorted=True,
         )
-    except PyMongoError as exc:
+    except PyMongoError:
         logger.exception("Trend search query failed")
         return jsonify({"error": "Search failed: database error"}), 500
+    finally:
+        if cursor is not None and hasattr(cursor, "close"):
+            cursor.close()
 
-    results = search_trends(
-        documents,
-        query=query,
-        start_date=start_date,
-        end_date=end_date,
-        case_sensitive=case_sensitive,
-        limit=limit,
-    )
     return jsonify({"query": query, "count": len(results), "results": results})
 
 if __name__ == '__main__':

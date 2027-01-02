@@ -166,3 +166,30 @@ class TestSearchTrends:
         docs = [{"trends": ["#NoDate"], "unique_id": "x"}]
         results = search_trends(docs)
         assert results[0]["date_time"] is None
+
+    def test_presorted_stream_stops_before_exhausting_older_snapshots(self):
+        consumed = 0
+
+        def stream():
+            nonlocal consumed
+            for idx in range(1000):
+                consumed += 1
+                when = datetime.datetime(2026, 12, 25, 12, 0, 0) - datetime.timedelta(minutes=idx)
+                yield make_doc([f"#Topic{idx:04d}"], when, f"id-{idx}")
+
+        results = search_trends(stream(), limit=3, presorted=True)
+        assert [r["trend"] for r in results] == ["#Topic0000", "#Topic0001", "#Topic0002"]
+        # Consumes the 3 top snapshots plus 1 older snapshot header to detect
+        # the date boundary, never the remaining 996 snapshots.
+        assert consumed == 4
+
+    def test_single_large_snapshot_retains_at_most_limit_topics(self):
+        topics = [f"#Topic{i:04d}" for i in range(500, -1, -1)]
+        docs = [make_doc(topics, NEWER, "big")]
+        results = search_trends(docs, limit=4, presorted=True)
+        assert [r["trend"] for r in results] == [
+            "#Topic0000",
+            "#Topic0001",
+            "#Topic0002",
+            "#Topic0003",
+        ]
