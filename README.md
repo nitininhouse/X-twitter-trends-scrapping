@@ -93,7 +93,60 @@ Open your browser and visit `http://127.0.0.1:5000/` to view the trends on the f
 ## Endpoints
 
 - **`/fetch-trends`**: Fetches trending topics using Selenium and stores them in MongoDB.
-- **`/`**: Displays the frontend interface.
+- **`/`**: Displays the frontend interface, including the search & filter panel.
+- **`/api/trends/search`**: Full-text search and filtering over all stored trend snapshots.
+
+### Advanced Search and Filtering
+
+`GET /api/trends/search` searches every topic ever scraped, not just the latest snapshot.
+
+| Parameter | Description | Default |
+|---|---|---|
+| `q` | Search text. Whitespace-separated tokens use AND semantics: a topic matches when it contains **all** tokens as substrings. Omit to list all topics. | – |
+| `start_date` | Inclusive lower bound on snapshot time (`YYYY-MM-DD` or `YYYY-MM-DD HH:MM:SS`). | – |
+| `end_date` | Inclusive upper bound. A date-only value covers the whole day. | – |
+| `case_sensitive` | `true`/`1`/`yes` to match token case exactly. | `false` |
+| `limit` | Max distinct topics returned (1–200). | `50` |
+
+Matching topics are deduplicated across snapshots: each result reports the most recent snapshot it appeared in (`unique_id`, `date_time`) and how many snapshots contained it (`occurrences`). Results are sorted by most recent first, then alphabetically.
+
+```bash
+# Topics containing both "python" and "flask", case-insensitive
+curl "http://127.0.0.1:5000/api/trends/search?q=python+flask"
+
+# Topics scraped on Dec 25, 2026, newest first, max 10
+curl "http://127.0.0.1:5000/api/trends/search?start_date=2026-12-25&end_date=2026-12-25&limit=10"
+```
+
+Example response:
+
+```json
+{
+  "query": "python",
+  "count": 1,
+  "results": [
+    {
+      "trend": "#Python",
+      "unique_id": "e2c0...",
+      "date_time": "2026-12-25 18:30:00",
+      "occurrences": 2
+    }
+  ]
+}
+```
+
+Invalid dates, a reversed date range, or a non-positive/non-integer `limit` return `400` with an `error` message. The same search is available in the browser via the **Search & Filter Trends** panel on `/`.
+
+## Testing
+
+Install dev dependencies and run the suite with coverage (MongoDB is mocked with `mongomock`, so no database or browser is needed):
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest --cov=app --cov=trend_search --cov-report=term-missing --cov-fail-under=90
+```
+
+The suite covers the search/filter logic (`trend_search.py`), all API endpoints (`app.py`), input validation, and regression cases for empty-database and scraper-failure handling. `selenium_script.py` requires live credentials and a browser and is excluded from coverage.
 
 ## Tech Stack
 
